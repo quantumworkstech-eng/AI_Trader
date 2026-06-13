@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: ai-trading-webhook
+    runtime: node
+    rootDir: ai-trading-webhook
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: AI_PROVIDER
+        value: openai
+      - key: OPENAI_MODEL
+        value: gpt-4.1
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash
+      - key: HOST
+        value: 0.0.0.0
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DISCORD_WEBHOOK_URL
+        sync: false

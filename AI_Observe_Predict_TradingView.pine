@@ -1,0 +1,156 @@
+//@version=6
+indicator("AI Observe/Predict Bridge", overlay=true, max_labels_count=50, max_lines_count=50)
+
+groupAi = "AI Bridge"
+observeEnabled = input.bool(false, "Observe", group=groupAi)
+predictEnabled = input.bool(false, "Predict", group=groupAi)
+alertOnClose = input.bool(true, "Send Only On Candle Close", group=groupAi)
+
+groupLogic = "Local Chart Logic"
+fastEmaLen = input.int(21, "Fast EMA", minval=1, maxval=500, group=groupLogic)
+slowEmaLen = input.int(200, "Slow EMA", minval=20, maxval=1000, group=groupLogic)
+rsiLen = input.int(14, "RSI Length", minval=2, maxval=100, group=groupLogic)
+atrLen = input.int(14, "ATR Length", minval=2, maxval=100, group=groupLogic)
+pivotLen = input.int(5, "Swing Pivot Length", minval=2, maxval=30, group=groupLogic)
+riskAtr = input.float(1.2, "SL ATR Multiplier", minval=0.1, maxval=10.0, step=0.1, group=groupLogic)
+tp1R = input.float(1.0, "TP1 R", minval=0.1, maxval=10.0, step=0.1, group=groupLogic)
+tp2R = input.float(1.5, "TP2 R", minval=0.1, maxval=10.0, step=0.1, group=groupLogic)
+tp3R = input.float(2.0, "TP3 R", minval=0.1, maxval=10.0, step=0.1, group=groupLogic)
+
+groupDisplay = "Display"
+showDashboard = input.bool(true, "Show Dashboard", group=groupDisplay)
+showLevels = input.bool(true, "Show Local Levels", group=groupDisplay)
+
+fastEma = ta.ema(close, fastEmaLen)
+slowEma = ta.ema(close, slowEmaLen)
+rsi = ta.rsi(close, rsiLen)
+atr = ta.atr(atrLen)
+
+plot(fastEma, "Fast EMA", color=color.new(color.teal, 0), linewidth=1)
+plot(slowEma, "Slow EMA", color=color.new(color.gray, 35), linewidth=2)
+
+ph = ta.pivothigh(high, pivotLen, pivotLen)
+pl = ta.pivotlow(low, pivotLen, pivotLen)
+
+var float lastSwingHigh = na
+var float lastSwingLow = na
+if not na(ph)
+    lastSwingHigh := ph
+if not na(pl)
+    lastSwingLow := pl
+
+bullFvg = low > high[2]
+bearFvg = high < low[2]
+bullTrend = fastEma > slowEma and close > slowEma
+bearTrend = fastEma < slowEma and close < slowEma
+
+trendText = bullTrend ? "Bullish" : bearTrend ? "Bearish" : "Sideways"
+signalText = bullFvg and bullTrend ? "Buy FVG" : bearFvg and bearTrend ? "Sell FVG" : "Wait"
+direction = signalText == "Buy FVG" ? 1 : signalText == "Sell FVG" ? -1 : 0
+
+entry = direction == 1 ? (low + high[2]) * 0.5 : direction == -1 ? (high + low[2]) * 0.5 : na
+fallbackRisk = atr * riskAtr
+sl = direction == 1 ? math.min(nz(lastSwingLow, close - fallbackRisk), entry - syminfo.mintick) : direction == -1 ? math.max(nz(lastSwingHigh, close + fallbackRisk), entry + syminfo.mintick) : na
+risk = direction != 0 ? math.abs(entry - sl) : na
+tp1 = direction == 1 ? entry + risk * tp1R : direction == -1 ? entry - risk * tp1R : na
+tp2 = direction == 1 ? entry + risk * tp2R : direction == -1 ? entry - risk * tp2R : na
+tp3 = direction == 1 ? entry + risk * tp3R : direction == -1 ? entry - risk * tp3R : na
+
+f_num(float x) =>
+    na(x) ? "null" : str.tostring(x, format.mintick)
+
+f_q(string x) =>
+    "\"" + x + "\""
+
+payloadAction = predictEnabled ? "predict" : observeEnabled ? "observe" : "off"
+payload = "{" +
+     "\"action\":" + f_q(payloadAction) + "," +
+     "\"ticker\":" + f_q(syminfo.ticker) + "," +
+     "\"exchange\":" + f_q(syminfo.prefix) + "," +
+     "\"timeframe\":" + f_q(timeframe.period) + "," +
+     "\"time\":" + str.tostring(time) + "," +
+     "\"open\":" + f_num(open) + "," +
+     "\"high\":" + f_num(high) + "," +
+     "\"low\":" + f_num(low) + "," +
+     "\"close\":" + f_num(close) + "," +
+     "\"volume\":" + f_num(volume) + "," +
+     "\"fastEma\":" + f_num(fastEma) + "," +
+     "\"slowEma\":" + f_num(slowEma) + "," +
+     "\"rsi\":" + f_num(rsi) + "," +
+     "\"atr\":" + f_num(atr) + "," +
+     "\"trend\":" + f_q(trendText) + "," +
+     "\"signal\":" + f_q(signalText) + "," +
+     "\"bullFvg\":" + str.tostring(bullFvg) + "," +
+     "\"bearFvg\":" + str.tostring(bearFvg) + "," +
+     "\"localEntry\":" + f_num(entry) + "," +
+     "\"localStopLoss\":" + f_num(sl) + "," +
+     "\"localTp1\":" + f_num(tp1) + "," +
+     "\"localTp2\":" + f_num(tp2) + "," +
+     "\"localTp3\":" + f_num(tp3) +
+     "}"
+
+canSend = (observeEnabled or predictEnabled) and barstate.isrealtime and (not alertOnClose or barstate.isconfirmed)
+if canSend
+    if alertOnClose
+        alert(payload, alert.freq_once_per_bar_close)
+    else
+        alert(payload, alert.freq_once_per_bar)
+
+var line entryLine = na
+var line slLine = na
+var line tp1Line = na
+var line tp2Line = na
+var line tp3Line = na
+var label entryLabel = na
+var label slLabel = na
+var label tp1Label = na
+var label tp2Label = na
+var label tp3Label = na
+
+if barstate.islast
+    line.delete(entryLine)
+    line.delete(slLine)
+    line.delete(tp1Line)
+    line.delete(tp2Line)
+    line.delete(tp3Line)
+    label.delete(entryLabel)
+    label.delete(slLabel)
+    label.delete(tp1Label)
+    label.delete(tp2Label)
+    label.delete(tp3Label)
+
+    if showLevels and direction != 0
+        x1 = bar_index
+        x2 = bar_index + 40
+        entryLine := line.new(x1, entry, x2, entry, color=color.rgb(64, 105, 220), width=2)
+        slLine := line.new(x1, sl, x2, sl, color=color.rgb(218, 72, 84), width=2)
+        tp1Line := line.new(x1, tp1, x2, tp1, color=color.rgb(65, 166, 84), style=line.style_dashed)
+        tp2Line := line.new(x1, tp2, x2, tp2, color=color.rgb(65, 166, 84), style=line.style_dashed)
+        tp3Line := line.new(x1, tp3, x2, tp3, color=color.rgb(65, 166, 84), style=line.style_dashed)
+        entryLabel := label.new(x2, entry, "Local Entry " + f_num(entry), style=label.style_label_left, color=color.rgb(64, 105, 220), textcolor=color.white)
+        slLabel := label.new(x2, sl, "Local SL " + f_num(sl), style=label.style_label_left, color=color.rgb(218, 72, 84), textcolor=color.white)
+        tp1Label := label.new(x2, tp1, "TP1 " + f_num(tp1), style=label.style_label_left, color=color.rgb(65, 166, 84), textcolor=color.white)
+        tp2Label := label.new(x2, tp2, "TP2 " + f_num(tp2), style=label.style_label_left, color=color.rgb(65, 166, 84), textcolor=color.white)
+        tp3Label := label.new(x2, tp3, "TP3 " + f_num(tp3), style=label.style_label_left, color=color.rgb(65, 166, 84), textcolor=color.white)
+
+var table dash = table.new(position.top_right, 2, 9, border_width=1, border_color=color.new(color.gray, 65))
+if showDashboard and barstate.islast
+    panel = color.rgb(28, 32, 39)
+    table.cell(dash, 0, 0, "AI Bridge", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 0, payloadAction, bgcolor=panel, text_color=predictEnabled ? color.lime : observeEnabled ? color.yellow : color.gray)
+    table.cell(dash, 0, 1, "Trend", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 1, trendText, bgcolor=panel, text_color=bullTrend ? color.lime : bearTrend ? color.red : color.yellow)
+    table.cell(dash, 0, 2, "Signal", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 2, signalText, bgcolor=panel, text_color=direction == 1 ? color.lime : direction == -1 ? color.red : color.yellow)
+    table.cell(dash, 0, 3, "RSI", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(rsi, "#.0"), bgcolor=panel, text_color=color.white)
+    table.cell(dash, 0, 4, "Entry", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 4, f_num(entry), bgcolor=panel, text_color=color.rgb(80, 130, 255))
+    table.cell(dash, 0, 5, "SL", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 5, f_num(sl), bgcolor=panel, text_color=color.red)
+    table.cell(dash, 0, 6, "TP1", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 6, f_num(tp1), bgcolor=panel, text_color=color.lime)
+    table.cell(dash, 0, 7, "TP2", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 7, f_num(tp2), bgcolor=panel, text_color=color.lime)
+    table.cell(dash, 0, 8, "TP3", bgcolor=panel, text_color=color.white)
+    table.cell(dash, 1, 8, f_num(tp3), bgcolor=panel, text_color=color.lime)
